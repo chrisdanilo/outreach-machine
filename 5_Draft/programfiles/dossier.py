@@ -257,7 +257,7 @@ def main():
         L.append("Nothing needs you tonight.")
     L.append("")
     ok7 = sum(1 for c in cards if (g7.get(c["r"].get("draft_id")) or {}).get("ok"))
-    L += ["---", "✅ Gate 7 read-back passed on %d of %d drafts (flyer, HubSpot bcc, video link, recipients)." % (ok7, len(cards))]
+    L += ["---", "✅ Gate 7 read-back passed on %d of %d drafts (attachment, HubSpot bcc, link, recipients)." % (ok7, len(cards))]
     if held: L.append("Held at draft time: %d (see the night report)." % len({r["org_id"] for r in held}))
     L += ["", "Records: [drafts ledger](%s) · [master list](%s) · [this dossier](%s)" % (link(paths.DRAFTS), link(paths.ORGS), link(out)), ""]
     os.makedirs(os.path.dirname(out), exist_ok=True)

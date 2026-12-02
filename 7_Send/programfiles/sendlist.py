@@ -163,6 +163,9 @@ def today_et(a): return dt.date.fromisoformat(a.date) if getattr(a, "date", None
 
 def check(a):
     d = today_et(a); p = list_path(d.isoformat())
+    pz = (paths.settings(reload=True).get("sender") or {}).get("pause") or {}   # Chris 2026-11-23: a dated send pause (holiday weeks)
+    if pz.get("from") and pz.get("until") and pz["from"] <= d.isoformat() <= pz["until"]:
+        print("NO SEND: sending is paused %s through %s (%s) — nothing is sent today; unsent rows stay due." % (pz["from"], pz["until"], pz.get("why", "no reason given"))); return 2
     if not seqrules.Calendar(S).is_business_day(d):
         print("NO SEND: %s is not a business day — nothing is sent today (Rulebook I3)." % d); return 2
     doc = rj(p)

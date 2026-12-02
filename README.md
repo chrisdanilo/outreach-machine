@@ -7,7 +7,7 @@ standing orders in `_shared/orchestrator/LAUNCHER-*.md`; the Python programs do 
 only judgment (read a web page, judge fit, find people, write the plain-English report). The machine never writes email
 copy, never picks recipients on its own, and never sends Email 1 — Chris does.
 
-**Public copy, synced 2026-11-12** from the live folder by `publish/export_public.py`. Take it and run with it: read this page,
+**Public copy, synced 2026-12-02** from the live folder by `publish/export_public.py`. Take it and run with it: read this page,
 then `0_Design-and-Purpose/CHARTER.md` → `RULEBOOK.md` → the two launchers. Replace the templates, fill `settings.json`,
 point `paths.py` at your folder.
 
@@ -111,4 +111,4 @@ Automations/
 | TLP practice dashboard (`3.Human Skills Training/TLP/bin/funnel_conversion.py`, run by `TLP/bin/tlp_refresh.py`) | `_shared/master/orgs.jsonl` — every Machine 1 thread's sends (`threads[].messages_sent`, `gmail.bounced`, `stage`) for the outreach funnel; `_shared/machines/OM-1/contacted.jsonl` for history only | The dashboard finds both files by name wherever they sit (never in `archive/`), and stops with PROBLEM if it finds none or two. Keep one live copy of each, and keep the fields above, or update that script in the same change. Added 2026-11-05 at Chris's request after the 11/02 and 11/03 restructures broke the dashboard's funnel |
 
 ---
-*Public copy, generated 2026-11-12 by `publish/export_public.py`: people's names, personal email addresses (now `personNNNN@theirorg.org`), phone numbers, existing-client organizations, Gmail message/thread ids and credentials are redacted; organization names, prospect criteria, templates and method are untouched. The 30+ CAPA case files are summarized in `0_Design-and-Purpose/capa/INDEX.md` and not included (they quote prospect pages). Ledgers and run folders are never included.*
+*Public copy, generated 2026-12-02 by `publish/export_public.py`: people's names, personal email addresses (now `personNNNN@theirorg.org`), phone numbers, existing-client organizations, Gmail message/thread ids and credentials are redacted; organization names, prospect criteria, templates and method are untouched. The 30+ CAPA case files are summarized in `0_Design-and-Purpose/capa/INDEX.md` and not included (they quote prospect pages). Ledgers and run folders are never included.*

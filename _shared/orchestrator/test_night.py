@@ -11,6 +11,9 @@ T = tempfile.mkdtemp(prefix="nighttest-")
 TE = T
 os.makedirs(os.path.join(TE, "_shared", "master")); os.makedirs(os.path.join(TE, "_shared", "orchestrator"))
 shutil.copy(paths.SETTINGS, os.path.join(TE, "_shared", "master"))
+# 2026-11-13: the legacy loop scenarios below test per-machine minimums only; the combined floor has its own unit tests at the end
+_sp = os.path.join(TE, "_shared", "master", "settings.json"); _sj = json.load(open(_sp, encoding="utf-8"))
+_sj["night"]["loop"]["total_minimum"] = 0; json.dump(_sj, open(_sp, "w", encoding="utf-8"), ensure_ascii=False)
 os.environ["OUTREACH_ROOT"] = TE
 LOCK = os.path.join(TE, "_shared", "orchestrator", ".outreach-lock"); MET = os.path.join(T, "metrics.json")
 NIGHT = os.path.join(TE, "_shared", "orchestrator", "night"); DRUNS = os.path.join(TE, "5_Draft", "runs"); REPORTS = os.path.join(TE, "6_Report", "ledgers", "reports")
@@ -76,7 +79,7 @@ rc, o = run(["acquire", "send"], mod="lock"); check("the 7 AM send lock is NOT b
 rc, o = run(["acquire", "send", "--exclusive"], mod="lock"); check("a second send task yields to the first", rc == 2, o)
 run(["release", "send"], mod="lock")
 run(["release", "people"], mod="lock")
-rc, o = run(["acquire", "supply-run"], mod="lock"); check("a supply run yields while the night run is alive", rc == 2 and "HELD BY night-run" in o, o)
+rc, o = run(["acquire", "supply-run"], mod="lock"); check("a supply run ACQUIRES its own lane while the night run is alive (Chris 2026-11-18: side by side)", rc == 0 and "ACQUIRED by supply-run" in o, o); run(["release", "supply-run"], mod="lock")
 rc, o = run(["time-left"], "2026-11-02T04:45:00-07:00"); check("no clock budgets any more (time-left says NO BUDGET)", "NO BUDGET" in o, o)
 # CRASH mid-pass (after people printed): session dies; lock quiet 3 h; resume continues at PEOPLE of pass 1
 l = json.load(open(LOCK)); l["started"] = l["heartbeat"] = time.time() - 3 * 3600; l.pop("quiet_until", None); json.dump(l, open(LOCK, "w"))
@@ -133,6 +136,15 @@ o = do_pass_steps(N1)      # pass 2
 check("floor hit earlier → pass 2 people skipped without asking again", "PEOPLE skipped in pass 2" in o and "CREDIT CHECK" not in o, o)
 run(["finish"], N1)
 
+# Apollo nightly cap (Chris 2026-11-12: 400 per night): budget printed, then people stop once tonight's spend reaches the cap
+reset(); metrics()
+run(["start", "--run", "2026-11-05"], N1); run(["next"], N1); pre(N1)
+o = do_pass_steps(N1, credits=1600, before_draft=lambda: metrics(pass_counts={"2026-11-05-p1": {"drafts": {"OM-1": 1, "OM-2": 1}, "qualified": {"OM-1": 0, "OM-2": 0}, "people_ready": {"OM-1": 1, "OM-2": 1}}}))
+check("first credit check → budget 400 printed in CREDITS OK and in the PEOPLE orders", "budget for this people step: 400" in o and "at most 400 paid calls" in o, o)
+o = do_pass_steps(N1, credits=1200)      # pass 2: 400 spent tonight
+check("400 spent tonight → APOLLO CAP, people skipped", "APOLLO CAP" in o, o)
+run(["finish"], N1)
+
 # night before Thanksgiving (Wed 11-25) → slot rolls to Fri 11-27: sends delayed, never skipped
 reset(); metrics(supply_m={m: {"draft_eligible": 0, "people_pool": 0, "qualify_pool": 0} for m in ("OM-1", "OM-2")}, due=0)
 rc, o = run(["start", "--run", "2026-11-25"], "2026-11-25T21:20:00-07:00")
@@ -184,5 +196,18 @@ check("on-time Sunday night run → Monday slot", _slot("2026-11-08", "2026-11-0
 check("Sunday night run started Monday 10 AM ET → Tuesday slot (Monday 07:00 ET already past)", _slot("2026-11-08", "2026-11-09T15:10:00+00:00") == "2026-11-10")
 check("Friday daytime second start (the R2-4 case) → Monday slot, not the past Friday slot", _slot("2026-11-05-2", "2026-11-06T16:25:00+00:00") == "2026-11-09")
 check("Friday 05:00 ET (before the send) keeps the Friday slot", _slot("2026-11-05", "2026-11-06T10:00:00+00:00") == "2026-11-06")
+
+# ---- combined nightly floor (Chris 2026-11-13: 50 drafts a night; OM-1 backfills what OM-2 cannot make)
+sys.path.insert(0, HERE); import nightrun as NRF
+_sup = {"due_sources": 0, "machines": {"OM-1": {"draft_eligible": 100, "people_pool": 5, "qualify_pool": 5}, "OM-2": {"draft_eligible": 0, "people_pool": 0, "qualify_pool": 0}}}
+_mi = {"OM-1": 10, "OM-2": 35}; _ce = {"OM-1": 15, "OM-2": 50}
+o, n = NRF.decide({"OM-1": 15, "OM-2": 15}, _mi, _ce, _sup, None, {"OM-1": "minimum met (15 of 10)"}, 2, 25, 50, "OM-1")
+check("FLOOR: OM-2 exhausted at 15 -> OM-1 reopened to backfill", o == ["OM-1"] and n.get("OM-1", 1) is None, (o, n))
+check("FLOOR: OM-1 target becomes 35 (50 - 15)", NRF.effective({"OM-1": 15, "OM-2": 15}, _mi, _ce, {"OM-2": "x"}, 50, "OM-1")[0]["OM-1"] == 35)
+o, n = NRF.decide({"OM-1": 35, "OM-2": 15}, _mi, _ce, _sup, None, {"OM-2": "supply exhausted"}, 3, 25, 50, "OM-1")
+check("FLOOR: OM-1 stops once the combined 50 is reached", o == [] and str(n.get("OM-1")).startswith(("ceiling reached", "minimum met")), (o, n))
+o, n = NRF.decide({"OM-1": 15, "OM-2": 5}, _mi, _ce, dict(_sup, machines={"OM-1": _sup["machines"]["OM-1"], "OM-2": {"draft_eligible": 5, "people_pool": 5, "qualify_pool": 5}}), None, {}, 1, 25, 50, "OM-1")
+check("FLOOR: while OM-2 is still working, OM-1 keeps its own minimum (no early backfill)", "OM-2" in o and str(n.get("OM-1")).startswith(("minimum met", "ceiling reached")), (o, n))
+check("FLOOR: off when total_minimum is 0", NRF.effective({"OM-1": 15, "OM-2": 15}, _mi, _ce, {"OM-2": "x"}, 0, "OM-1")[0]["OM-1"] == 10)
 
 print("\n%d passed, %d failed" % (ok, fail)); sys.exit(1 if fail else 0)

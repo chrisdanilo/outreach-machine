@@ -242,6 +242,10 @@ for r in CAND:
     st = r.get("status", "")
     o["_cand"] = st
     fs, strong = FIT_OF.get(st, ("fit", False))
+    # CAPA 2026-11-12 (Chris): a legacy HELD_* status is never "fit" — it goes back to QUALIFY (unreviewed), unless the org was
+    # already emailed by a machine. The old default turned 59 kinds of hold into "fit" and let out-of-ICP orgs reach the drafter.
+    if st not in FIT_OF and (st.startswith("HELD") or st == "NO_CANDIDATES_RESEARCHED"):
+        fs, strong = "unreviewed", not (o["fit"] and o["fit"]["source"] in ("M1 contacted", "M2 contacted"))
     set_fit(o, fs, "Machine 1 candidate status %s%s" % (st, (": " + (r.get("reason") or r.get("why") or ""))[:300] if (r.get("reason") or r.get("why")) else ""), "M1 candidates", strong)
     if st.startswith("CLOSED_R1"): excl(o, "existing_client", "Machine 1 CLOSED_R1: " + (r.get("reason") or r.get("why") or "")[:200], "M1 candidates")
     if st == "CLOSED_X": hist(o, r.get("date"), "Machine 1 closed (X): " + (r.get("reason") or "")[:200], "M1 candidates")
@@ -324,6 +328,22 @@ for line in open(P("m1_hubspot_suppression"), encoding="utf-8"):
             excl(o, "prior_relationship", "HubSpot §%s (paragraph block) — relationship, needs Chris" % sec2, "hubspot-suppression.md §" + sec2)
             HS_BLOCKED.add(tok); hs_par[sec2] += 1
 recon("HubSpot suppression paragraphs (§A lists, §D, ADDED-TO sections)", sum(hs_par.values()), note="per section: " + ", ".join("§%s %d" % kv for kv in sorted(hs_par.items())))
+
+# ---------------------------------------------------------------- Pre-machine manual outreach (Chris 2026-11-12: Wu Yee re-drafted)
+# Chris emailed these orgs by hand from his personal address (Mar–Jun 2026), before the machines; Gmail here cannot see those threads.
+# Any org on a domain in these two lists is a prior contact: never an Email 1 again; Chris decides anything else.
+LEGACY_DOMS = set(); _free = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "aol.com", "icloud.com"}
+for line in open(P("legacy_contacted_md"), encoding="utf-8"):
+    mm = re.match(r"^\|\s*([a-z0-9.-]+\.[a-z]{2,})\s*\|", line.strip().lower())
+    if mm: LEGACY_DOMS.add(mm.group(1))
+_lc = json.load(open(P("legacy_contacted_json"), encoding="utf-8"))
+for _v in (_lc.get("contacted") or []) + (_lc.get("contacted_domains") or []):
+    _d = (_v.get("domain") if isinstance(_v, dict) else _v) or ""
+    if _d: LEGACY_DOMS.add(_d.strip().lower())
+for _d in sorted(LEGACY_DOMS - _free):
+    excl(org(key_for(_d), domain=_d, source="pre-machine manual outreach"), "prior_relationship",
+         "got Chris's full manual 3-email campaign before the machines (Mar–Jun 2026, personal email) — no new Email 1 and no follow-ups (Chris 2026-11-12)", "Lists/CCRR-Suppression-Already-Contacted.md + contacted-orgs.json")
+recon("Pre-machine manual outreach (legacy already-contacted lists)", len(LEGACY_DOMS - _free), note="exclusions only")
 
 # ---------------------------------------------------------------- M2 config existing clients
 for cl in (mall("existing_clients") or []):
@@ -1125,6 +1145,21 @@ for e in OVR.get("review_hold", []):
         if (e.get("thread_id") in (None, t["thread_id"])) and t["status"] == "open":
             t["review_hold"] = True
             if t["next_due"]: t["next_due"] = "REVIEW HOLD (draft for Chris, do not send) — " + t["next_due"]
+# ONE CAMPAIGN PER ORG (Chris 2026-11-12): if an org got Email 1 on more than one thread, only one sequence continues — the one
+# furthest along (most of Chris's sends; ties → the older thread). If a person replied on any thread, none continue (Chris's move).
+ONE_CAMPAIGN = []
+for r in OUT:
+    sent = [t for t in r["threads"] if t.get("messages_sent")]
+    if len(sent) < 2: continue
+    rep = [t for t in sent if str(t.get("status") or "").startswith("replied")]
+    keep = None if rep else max(sent, key=lambda t: (len(t["messages_sent"]), -sent.index(t)))
+    for t in sent:
+        if t is keep or t.get("status") != "open": continue
+        t["status"] = "stopped"; t["next_due"] = None
+        t["override"] = ("a person replied on thread %s — one campaign per org (Chris 2026-11-12)" % rep[0]["thread_id"] if rep
+                         else "duplicate Email 1 — the sequence continues only on thread %s (Chris 2026-11-12)" % keep["thread_id"])
+        ONE_CAMPAIGN.append((r["org_id"], t["thread_id"]))
+if ONE_CAMPAIGN: print("ONE CAMPAIGN PER ORG — duplicate threads stopped:", ONE_CAMPAIGN)
 if OVR_MISSING: print("OVERRIDES NOT APPLIED (org/thread not found):", OVR_MISSING)
 
 
@@ -1208,8 +1243,14 @@ JUNK_DROPPED = sorted(r["org_id"] for r in OUT if _is_run_folder(r))
 OUT = [r for r in OUT if not _is_run_folder(r)]
 if JUNK_DROPPED: print("dropped %d run-folder record(s): %s" % (len(JUNK_DROPPED), ", ".join(JUNK_DROPPED)))
 OUT.sort(key=lambda r: r["org_id"])
-with open(P("orgs", "outputs"), "w", encoding="utf-8") as f:
-    for r in OUT: f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+# ANY-TIME RUNS (Chris 2026-11-17): every output is written to a temp file and swapped in with one rename, so a reader
+# (or a second rebuild started by another run at the same moment) always sees a COMPLETE file — never half of one.
+def _atomic_write(path, text):
+    import time as _t
+    tmp = "%s.tmp-%d-%d" % (path, os.getpid(), int(_t.time() * 1000))
+    with open(tmp, "w", encoding="utf-8") as f: f.write(text)
+    os.replace(tmp, path)
+_atomic_write(P("orgs", "outputs"), "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in OUT))
 
 # ---------------------------------------------------------------- CSV view
 buf = io.StringIO(); w = csv.writer(buf, lineterminator="\n")
@@ -1223,7 +1264,7 @@ for r in OUT:
     ct = " | ".join("%s%s%s" % (c_["name"] + " " if c_["name"] else "", c_["email"], "" if c_["status"] == "active" else " [" + c_["status"] + "]") for c_ in r["contacts"])
     w.writerow([r["org_id"], r["name"], r["state"], ",".join(r["icps"]), ",".join(r["markets"]), r["owner_machine"], r["fit"]["status"],
                 (r["fit"]["reason"] or "")[:200], ex[:300], th, nd, ev[:1000], ct[:1000], "yes" if r["referrer"] else "", "; ".join(r["flags"])])
-open(P("csv", "outputs"), "w", encoding="utf-8").write(buf.getvalue())
+_atomic_write(P("csv", "outputs"), buf.getvalue())
 
 # ---------------------------------------------------------------- report (counts; deterministic)
 L = []
@@ -1283,5 +1324,5 @@ A("\n## Possible duplicates kept separate (same name + state, different identity
 for n, s_, v in AMBIG[:60]: A("- %s (%s): %s" % (n, s_, ", ".join(v)))
 A("\n## Event-running orgs outside ICP-001–004 (%d)\n" % len(FINDINGS["event_org_outside_icps"]))
 for n, k in sorted(FINDINGS["event_org_outside_icps"], key=lambda x: str(x[0]))[:40]: A("- %s" % n)
-open(P("report", "outputs"), "w", encoding="utf-8").write("\n".join(L) + "\n")
+_atomic_write(P("report", "outputs"), "\n".join(L) + "\n")
 print("orgs=%d contacts=%d events=%d threads=%d" % (len(OUT), sum(len(r["contacts"]) for r in OUT), sum(len(r["events"]) for r in OUT), sum(len(r["threads"]) for r in OUT)))

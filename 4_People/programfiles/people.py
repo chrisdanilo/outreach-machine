@@ -150,9 +150,12 @@ def cmd_next(a):
     rows = jl(ORGS); led = {}
     for r in jl(LEDGER): led[r["org_id"]] = r
     only = [x.strip() for x in a.only.split(",")] if a.only else None
+    import claims as _claims; held = {} if only is not None else _claims.claimed("people", me=a.run)   # parallel runs (2026-11-18): never work an org another open run holds
+    skipped_claimed = 0
     pick = []
     for o in rows:
         if only is not None and o["org_id"] not in only: continue
+        if only is None and o["org_id"] in held: skipped_claimed += 1; continue
         if not eligible(o, redo=bool(getattr(a, "redo", False) and only is not None)): continue
         if a.machine and o["owner_machine"] not in [x.strip() for x in a.machine.split(",")]: continue
         lr = led.get(o["org_id"])
@@ -163,6 +166,7 @@ def cmd_next(a):
     pick.sort(key=lambda x: x[0])
     if only is not None: pick.sort(key=lambda x: only.index(x[1]["org_id"]))
     cap = a.cap or CFG.get("per_night", 40); pick = pick[:cap]
+    if skipped_claimed: print("CLAIMS: %d org(s) left to the other open run(s) that hold them (%s)" % (skipped_claimed, ", ".join(sorted(set(held.values()))[:4])))
     bs = a.batch_size or CFG.get("batch_size", 5); batches = []
     for i in range(0, len(pick), bs):
         k = i // bs + 1; bf = os.path.join(rd, "batch_%d.jsonl" % k); rf = os.path.join(rd, "result_%d.jsonl" % k)
@@ -218,6 +222,12 @@ def cmd_capture(a):
         c = json.loads(line)
         for k in ("url", "chars", "lines", "emails"):
             if k not in c: sys.exit("FAIL CLOSED: capture missing %s" % k)
+        if c.get("source") == "firecrawl":      # Chris 2026-11-12: a Firecrawl read is evidence only if it is a clean, live, same-site read
+            host = lambda u: re.sub(r"^www\.", "", re.sub(r"^https?://", "", str(u or "")).split("/")[0].lower())
+            if not isinstance(c.get("status_code"), int) or c["status_code"] >= 400: sys.exit("FAIL CLOSED: Firecrawl capture %s has status %s (need a 2xx/3xx read)" % (c["url"], c.get("status_code")))
+            same = lambda a, b: a == b or a.endswith("." + b) or b.endswith("." + a)
+            if c.get("requested") and not same(host(c["requested"]), host(c["url"])): sys.exit("FAIL CLOSED: Firecrawl capture redirected off-site (%s -> %s) — read the page the org really lives on" % (c["requested"], c["url"]))
+            if int(c.get("chars") or 0) < 300: sys.exit("FAIL CLOSED: Firecrawl capture %s is under 300 characters (block or empty page)" % c["url"])
         for u in {c["url"], c.get("requested") or c["url"]}:
             json.dump(c, open(os.path.join(rd, uid(u) + ".json"), "w", encoding="utf-8"), ensure_ascii=False); n += 1
     print("stored %d capture keys" % n)
@@ -313,7 +323,8 @@ def cmd_ingest(a):
                            "email": e or None, "generic": is_generic(e, p.get("generic")) if e else False, "generic_event_inbox": bool(p.get("generic_event_inbox")),
                            "evidence_url": p.get("evidence_url"), "quote": p.get("quote"), "quote_verified": quote_ok(p, caps),
                            "source": p.get("source") or "page", "thread_id": p.get("thread_id"),
-                           "gate1": "pass" if ok else "fail", "gate1_why": why, "dropped": drop})
+                           "gate1": "pass" if ok else "fail", "gate1_why": why, "dropped": drop,
+                           "via_firecrawl": (cap_of(p.get("evidence_url"), caps) or {}).get("source") == "firecrawl"})
         # E1.8 restored (Rulebook B4, Chris 2026-11-10): record BOTH the website domain and the mail domain(s) — even when identical.
         web = sorted({base_dom(d) for d in (org.get("domains") or []) if d})
         mail = sorted({base_dom(dom(p["email"])) for p in people if p["email"] and p["gate1"] == "pass" and p["source"] in ("page", "autoreply")} - NEVER_PAIR)
@@ -592,6 +603,7 @@ def assemble(org_name, machine, people, apollo, staff_page_read, roster_searched
             v = apollo.get(p["email"])
             if v is None: why = "not yet checked in Apollo"
             elif v.get("identity") == "departed": why = "Apollo: no longer at the org"; flags.append("⚠ %s appears to have left (Apollo) — not added" % (p.get("name") or p["email"]))
+            elif p.get("via_firecrawl") and v.get("identity") != "confirmed": why = "address seen only on a Firecrawl read and Apollo did not confirm the person — open that page in the Browser pane (VERIFY) to use it (Chris 2026-11-12)"
             elif v.get("validity") == "invalid" and p.get("source") == "apollo-verified": why = "address invalid (H4) — Apollo-found, not printed: skip, keep looking"
             elif v.get("validity") == "invalid": flags.append("⚠ %s: the validator says invalid, but it is printed on the org's own page/auto-reply — sent anyway, flagged (Chris 2026-11-09, H4)" % p["email"])
         considered.append({"email": p.get("email"), "name": p.get("name"), "role": p.get("role"), "excluded_because": why})

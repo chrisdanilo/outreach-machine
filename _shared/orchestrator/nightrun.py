@@ -157,10 +157,30 @@ def org_count():
 
 
 # ------------------------------------------------------------------ the loop decision (pure; tested)
-def decide(made, mins, ceils, sup, last_counts, stopped, pass_no, max_passes):
-    """Return (open_machines, new_stops{m: reason}). last_counts = the counters of the pass just finished (or None)."""
+def effective(made, mins, ceils, stopped, total_min=0, backfill=None):
+    """Chris 2026-11-13: a combined nightly floor (night.loop.total_minimum, e.g. 50 drafts across machines). Once every OTHER machine is
+    done for the night (stopped: minimum met, ceiling, supply exhausted, no progress), the backfill machine (night.loop.backfill_machine,
+    OM-1) must make up the difference: its minimum and ceiling rise to total_min - drafts the others made. Example: OM-2 makes 15 -> OM-1 35."""
+    if not total_min or backfill not in MACHINES: return mins, ceils
+    others = [m for m in MACHINES if m != backfill]
+    if not all(m in stopped for m in others): return mins, ceils
+    need = int(total_min) - sum(int(made.get(m, 0)) for m in others)
+    mins = dict(mins); ceils = dict(ceils)
+    mins[backfill] = max(mins[backfill], need); ceils[backfill] = max(ceils[backfill], mins[backfill])
+    return mins, ceils
+
+def decide(made, mins, ceils, sup, last_counts, stopped, pass_no, max_passes, total_min=0, backfill=None):
+    """Return (open_machines, new_stops{m: reason}). last_counts = the counters of the pass just finished (or None).
+    A new_stops value of None means REOPEN that machine (the combined floor raised its target after it had stopped — Chris 2026-11-13)."""
     new = {}
-    for m in MACHINES:
+    order = [m for m in MACHINES if m != backfill] + ([backfill] if backfill in MACHINES else [])
+    for m in order:
+        if m == backfill and total_min:
+            done = {**stopped, **{k: v for k, v in new.items() if v is not None}}
+            mins, ceils = effective(made, mins, ceils, done, total_min, backfill)
+            r = stopped.get(m) or ""
+            if r.startswith(("minimum met", "ceiling reached")) and made.get(m, 0) < mins[m] and made.get(m, 0) < ceils[m]:
+                new[m] = None; stopped = {k: v for k, v in stopped.items() if k != m}
         if m in stopped: continue
         if made.get(m, 0) >= ceils[m]: new[m] = "ceiling reached (%d of %d)" % (made.get(m, 0), ceils[m]); continue
         if made.get(m, 0) >= mins[m]: new[m] = "minimum met (%d of %d)" % (made.get(m, 0), mins[m]); continue
@@ -171,7 +191,7 @@ def decide(made, mins, ceils, sup, last_counts, stopped, pass_no, max_passes):
             if last_counts["drafts"].get(m, 0) == 0 and last_counts["people_ready"].get(m, 0) == 0 and last_counts["qualified"].get(m, 0) == 0:
                 new[m] = ("no progress in pass %d (0 drafts, 0 new people-ready, 0 newly qualified) — supply-exhausted for the night (%d of %d)"
                           % (last_counts["n"], made.get(m, 0), mins[m])); continue
-    open_ = [m for m in MACHINES if m not in stopped and m not in new]
+    open_ = [m for m in MACHINES if m not in stopped and (m not in new or new[m] is None)]
     if open_ and pass_no >= max_passes:
         for m in open_: new[m] = "pass ceiling hit (%d passes) — last-resort guard (%d of %d)" % (max_passes, made.get(m, 0), mins[m])
         open_ = []
@@ -334,8 +354,13 @@ def loop_next(st):
         last = None
         if cur_p is not None:
             last = dict(cur_p["counts"], n=cur_p["n"], worked=cur_p["machines"])
-        open_, new = decide(made, minimums(st), ceilings(st), sup, last, lp["stopped"], len(lp["passes"]), int(LOOP.get("max_passes", 25)))
-        for m, r in new.items(): lp["stopped"][m] = r; ev(st, "LOOP STOP %s: %s" % (m, r))
+        open_, new = decide(made, minimums(st), ceilings(st), sup, last, lp["stopped"], len(lp["passes"]), int(LOOP.get("max_passes", 25)),
+                            int(LOOP.get("total_minimum", 0) or 0), LOOP.get("backfill_machine"))
+        for m, r in new.items():
+            if r is None:
+                lp["stopped"].pop(m, None); ev(st, "LOOP REOPEN %s: combined floor %s not met — backfilling (Chris 2026-11-13)" % (m, LOOP.get("total_minimum")))
+            else:
+                lp["stopped"][m] = r; ev(st, "LOOP STOP %s: %s" % (m, r))
         if not open_:
             st["steps"]["loop"] = {"status": "ok", "at": iso(), "note": "%d pass(es); drafts tonight %s; %s" % (
                 len(lp["passes"]), ", ".join("%s %d" % (m, made[m]) for m in MACHINES), "; ".join("%s: %s" % kv for kv in sorted(lp["stopped"].items())))}
@@ -368,7 +393,7 @@ def loop_next(st):
         return 0
     setcur(st, sub); tstart(st, sub, n)
     if sub == "draft":       # how many drafts each machine may still make tonight (0 = not worked this pass)
-        made = made_tonight(st); ce = ceilings(st)
+        made = made_tonight(st); ce = effective(made, minimums(st), ceilings(st), lp["stopped"], int(LOOP.get("total_minimum", 0) or 0), LOOP.get("backfill_machine"))[1]
         wj(os.path.join(paths.runs("draft"), R, "allowance.json"),
            {m: (max(0, ce[m] - made[m]) if m in cur_p["machines"] else 0) for m in MACHINES})
     save(st)
@@ -377,16 +402,20 @@ def loop_next(st):
     if sub == "discover":
         extra = (" REHEARSAL CAPS: python3 2_Discover/programfiles/discover.py next --run %s --sources %d --branches %d --searches %d"
                  % (R, caps["discover_sources"], caps["discover_branches"], caps["discover_searches"])) if reh else ""
+        dms = S["discovery"].get("machines_override") or ms      # Chris 2026-11-11: OM-2-only discovery while the OM-1 backlog is worked down
         print("  Follow the orders printed by: python3 \"$MK/_shared/orchestrator/run.py\" discover — with RUN=%s, steps 2–6 (default caps from settings). "
-              "Add to its  discover.py next  call: --machines %s  (OM-2 sources first and their searches protected — Chris 2026-11-06). "
-              "If it picks nothing (no sources due and no searches), checkpoint ok with note \"nothing due\". %s%s" % (R, ms, COMMON, extra))
+              "Add to its  discover.py next  call: --machines %s  (%s). "
+              "If it picks nothing (no sources due and no searches), checkpoint ok with note \"nothing due\". %s%s" % (R, dms,
+              ("DISCOVERY IS OM-2 ONLY — settings discovery.machines_override, Chris 2026-11-11: conferences-first; OM-1 directories are not swept" if S["discovery"].get("machines_override") else "OM-2 sources first and their searches protected — Chris 2026-11-06"), COMMON, extra))
     elif sub == "qualify":
         print("  Follow the orders printed by: python3 \"$MK/_shared/orchestrator/run.py\" qualify — with RUN=%s, steps 2–8. Add to its  qualify.py next  call: "
               "--machines %s%s  (only candidates that could route to machines still under their minimum; non-Head Start first, then Head Start "
               "grantees largest first). If it picks nothing, checkpoint ok with note \"nothing to qualify\". %s" % (R, ms, (" --cap %d" % caps["qualify"]) if reh else "", COMMON))
     elif sub == "people":
         print("  Follow the orders printed by: python3 \"$MK/_shared/orchestrator/run.py\" people — with RUN=%s, steps 2–9 (9 = rebuild + release). Add to its  people.py next  call: "
-              "--machine %s --night %s%s. If it picks nothing, checkpoint ok with note \"nothing to find\". %s" % (R, ms, st["run"], (" --cap %d" % caps["people"]) if reh else "", COMMON))
+              "--machine %s --night %s%s. If it picks nothing, checkpoint ok with note \"nothing to find\". "
+              "APOLLO: spend is pre-approved by Chris (settings people.apollo.standing_approval, 2026-11-12) — run the paid lookups (steps 6-7) without asking, "
+              "at most %d paid calls this step (1 credit each); items beyond that stay pending for the next pass. %s" % (R, ms, st["run"], (" --cap %d" % caps["people"]) if reh else "", int(cur_p.get("apollo_budget") or 0), COMMON))
     elif sub == "draft":
         extra = (" REHEARSAL: the drafter addresses every draft ONLY to chris@chrisdanilo.com (no Cc), labels it OM-TEST, records nothing, "
                  "and at DRAFT DONE prints the delete_draft orders: do them.") if reh else ""
@@ -406,14 +435,19 @@ def cmd_credits(a):
     c = cur(); st = load(c["run"]); lp = st.get("loop") or {}
     if not lp.get("passes"): raise SystemExit("FAIL CLOSED: no pass is running")
     p = lp["passes"][-1]; p["credits_remaining"] = a.remaining
-    floor = int(LOOP.get("apollo_credit_floor", 500))
-    if a.remaining < floor:
+    floor = int(LOOP.get("apollo_credit_floor", 500)); cap = int(LOOP.get("apollo_nightly_cap", 400))
+    lp.setdefault("credits_at_start", a.remaining)                  # Chris 2026-11-12: nightly Apollo cap
+    spent = max(0, lp["credits_at_start"] - a.remaining)
+    budget = min(cap - spent, a.remaining - floor)
+    if budget <= 0:
+        why = ("Apollo credits %d below the floor %d" % (a.remaining, floor)) if a.remaining - floor <= cap - spent else ("Apollo nightly cap reached (%d of %d spent tonight)" % (spent, cap))
         lp["credit_floor_hit"] = True
-        p["steps"]["people"] = {"status": "skipped", "at": iso(), "note": "Apollo credits %d below the floor %d" % (a.remaining, floor)}
-        tstart(st, "people", p["n"]); tend(st, "people", p["n"], "skipped", p["steps"]["people"]["note"])
-        ev(st, "APOLLO FLOOR %d < %d — people lookups stop tonight" % (a.remaining, floor))
-        save(st); print("APOLLO FLOOR: %d remaining < %d — people lookups stop for tonight (reported). Run: python3 _shared/orchestrator/nightrun.py next" % (a.remaining, floor)); return 0
-    save(st); print("CREDITS OK: %d remaining (floor %d). Run: python3 _shared/orchestrator/nightrun.py next" % (a.remaining, floor)); return 0
+        p["steps"]["people"] = {"status": "skipped", "at": iso(), "note": why}
+        tstart(st, "people", p["n"]); tend(st, "people", p["n"], "skipped", why)
+        ev(st, "APOLLO STOP: %s — people lookups stop tonight" % why)
+        save(st); print("%s: %s — people lookups stop for tonight (reported). Run: python3 _shared/orchestrator/nightrun.py next" % ("APOLLO FLOOR" if "floor" in why else "APOLLO CAP", why)); return 0
+    p["apollo_budget"] = budget
+    save(st); print("CREDITS OK: %d remaining (floor %d) · spent tonight %d of cap %d · Apollo budget for this people step: %d. Run: python3 _shared/orchestrator/nightrun.py next" % (a.remaining, floor, spent, cap, budget)); return 0
 
 
 def cmd_done(a):

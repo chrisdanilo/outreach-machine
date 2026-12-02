@@ -98,12 +98,16 @@ def cmd_next(a):
     IC = icps(); L = ledger(); rows = jl(ORGS)
     machines = set(x.strip() for x in a.machines.split(",") if x.strip()) if getattr(a, "machines", None) else None
     only = set(x.strip() for x in a.only.split(",")) if a.only else None
+    prefer = (getattr(a, "prefer", None) or "").strip() or None          # Chris 2026-11-18: the supply run takes OM-2 candidates first, whatever their source
+    import claims as _claims; held = {} if only is not None else _claims.claimed("qualify", me=a.run)   # parallel runs (2026-11-18): never read an org another open run holds
+    skipped_claimed = 0
     code_dec, pick = [], []
     for o in rows:
         oid = o["org_id"]
         if only is not None:
             if oid not in only: continue
         else:
+            if oid in held: skipped_claimed += 1; continue
             if o.get("referrer"): continue
             if set(o["icps"]) and set(o["icps"]) <= {"ICP-007", "ICP-008"}: continue
             lr = L.get(oid)
@@ -136,10 +140,12 @@ def cmd_next(a):
         if machines == {"OM-2"}: base = (0 if (o.get("events") or o.get("runs_event")) else 1,) + base   # a conference-only pass: event owners first
         else: base = (0,) + base
         pr = ((0,) + base + (0, oid)) if hs is None else ((1, 0, 0, 0, -hs, oid))
+        if prefer: pr = (0 if likely == prefer else 1,) + pr        # --prefer OM-2: every likely-OM-2 candidate (event owner) ahead of the rest, Head Start included
         pick.append((pr, o, cand))
     pick.sort(key=lambda x: x[0])
     cap = a.cap or CFG.get("per_night", 120)
     pick = pick[:cap]
+    if skipped_claimed: print("CLAIMS: %d org(s) left to the other open run(s) that hold them (%s)" % (skipped_claimed, ", ".join(sorted(set(held.values()))[:4])))
     bs = a.batch_size or CFG.get("batch_size", 6); batches = []
     for i in range(0, len(pick), bs):
         k = i // bs + 1; bf = os.path.join(rd, "batch_%d.jsonl" % k); rf = os.path.join(rd, "result_%d.jsonl" % k)
@@ -190,6 +196,12 @@ def cmd_capture(a):
         c = json.loads(line)
         for k in ("url", "chars", "lines"):
             if k not in c: sys.exit("FAIL CLOSED: capture missing %s" % k)
+        if c.get("source") == "firecrawl":      # Chris 2026-11-12: a Firecrawl read is evidence only if it is a clean, live, same-site read
+            host = lambda u: re.sub(r"^www\.", "", re.sub(r"^https?://", "", str(u or "")).split("/")[0].lower())
+            if not isinstance(c.get("status_code"), int) or c["status_code"] >= 400: sys.exit("FAIL CLOSED: Firecrawl capture %s has status %s (need a 2xx/3xx read)" % (c["url"], c.get("status_code")))
+            same = lambda a, b: a == b or a.endswith("." + b) or b.endswith("." + a)
+            if c.get("requested") and not same(host(c["requested"]), host(c["url"])): sys.exit("FAIL CLOSED: Firecrawl capture redirected off-site (%s -> %s) — read the page the org really lives on" % (c["requested"], c["url"]))
+            if int(c.get("chars") or 0) < 300: sys.exit("FAIL CLOSED: Firecrawl capture %s is under 300 characters (block or empty page)" % c["url"])
         for u in {c["url"], c.get("requested") or c["url"]}:
             json.dump(c, open(os.path.join(rd, uid(u) + ".json"), "w", encoding="utf-8"), ensure_ascii=False); n += 1
     print("stored %d capture keys" % n)
@@ -358,6 +370,7 @@ def main():
     ap = argparse.ArgumentParser(); sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("next"); p.add_argument("--run", required=True); p.add_argument("--cap", type=int); p.add_argument("--only", help="comma-separated org_ids (tests / manual)"); p.add_argument("--icps", help="judge only against these ICPs (10-org tests)"); p.add_argument("--batch-size", type=int)
     p.add_argument("--machines", help="night loop: only candidates that could route to these machines (comma list)")
+    p.add_argument("--prefer", help="supply run (2026-11-18): take candidates likely to route to this machine first, e.g. OM-2")
     p = sp.add_parser("js"); p.add_argument("--url"); p.add_argument("--quotes", help="JSON list (or file) of exact quotes: print the VERIFY script (compact capture)")
     p = sp.add_parser("capture"); p.add_argument("--run", required=True); p.add_argument("file")
     p = sp.add_parser("ingest"); p.add_argument("--run", required=True); p.add_argument("--batch", type=int, required=True); p.add_argument("file")

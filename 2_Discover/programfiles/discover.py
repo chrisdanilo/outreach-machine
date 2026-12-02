@@ -48,6 +48,15 @@ def wjl(p, rows):
 def ajl(p, rows):
     with open(p, "a", encoding="utf-8") as f:
         for r in rows: f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+class ledger_lock:
+    """PARALLEL RUNS (Chris 2026-11-18): a night run and a supply run may ingest at the same moment. sources.jsonl, keynoters.jsonl
+    and the search log are read-modify-written whole, so every writer holds this exclusive file lock from its read to its write;
+    the finds inbox and the search log are append-only (safe either way). Local disk only: fcntl.flock."""
+    def __init__(self, p=None): self.p = (p or SRC) + ".lock"
+    def __enter__(self):
+        import fcntl; self.f = open(self.p, "a+"); fcntl.flock(self.f, fcntl.LOCK_EX); return self
+    def __exit__(self, *x):
+        import fcntl; fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
 def norm_dom(d):
     d = re.sub(r"^https?://", "", str(d or "").strip().lower()).split("/")[0].split("?")[0]
     return d[4:] if d.startswith("www.") else d
@@ -86,6 +95,31 @@ ASSOC_TYPES = {"aeyc_affiliate", "head_start_assoc", "family_child_care_assoc", 
 
 # ---------------------------------------------------------------- build-sources
 def build_sources():
+    with ledger_lock(): return _build_sources()      # one writer at a time (parallel night + supply runs, 2026-11-18)
+
+# Chris 2026-11-18 ("seed new OM-2 source types"): standing state-by-state QUERY sources for the conference machine. Every run has fresh
+# places to look even when every calendar/keynoter/partner source is swept and not yet due. settings discovery.query_templates:
+# {ICP: [template with {state}, ...]}; one source per (ICP, region, template), type "query", re-swept after resweep_days.query.
+def query_sources(act, pri, rs):
+    tpl = CFG.get("query_templates") or {}
+    names = CFG.get("region_names") or {}
+    out = []
+    for icp, temps in sorted(tpl.items()):
+        if icp not in act: continue
+        for reg in CFG["region_order"]:
+            if reg == "CO": continue                                        # never search Colorado (Rulebook D)
+            nm = names.get(reg) or reg
+            for t in temps:
+                q = t.replace("{state}", nm)
+                out.append({"id": "query:%s:%s:%s" % (icp, reg, slug(t.replace("{state}", "").strip())[:40]), "type": "query",
+                            "label": "query (%s, %s): %s" % (icp, reg, q), "region": reg, "org_type": None, "url": None, "query": q,
+                            "function_test": act[icp].get("function_test"),
+                            "icps": [icp], "priority": pri.get("query", 30), "status": "queued", "sweeps": 0, "last_swept": None, "next_resweep": None,
+                            "yield": {"finds": 0, "new_events": 0, "people": 0, "keynoters": 0, "new_sources": 0},
+                            "origin": "query template (Chris 2026-11-18)", "note": None})
+    return out
+
+def _build_sources():
     pri, rs = CFG["priority"], CFG["resweep_days"]
     act = active_icps()
     old = {r["id"]: r for r in jl(SRC)}
@@ -146,6 +180,24 @@ def build_sources():
         if not str(ls.get("url") or "").startswith("http"): continue
         put(base(ls["id"], "list", ls.get("label") or ls["url"], None, ls.get("org_type"), ls["url"], ls.get("icps") or EVENT_ICPS,
                  "list-sources.jsonl", " · ".join(x for x in (ls.get("verified"), ls.get("note")) if x) or None))
+    # Query templates (Chris 2026-11-18): standing state-by-state searches for the OM-2 ICPs; sweep history kept like any other source
+    for q in query_sources(act, pri, rs): put(q)
+    # Events named in auto-replies (Chris 2026-11-23: "review the auto-replies for conference details and add them to the discovery list ...
+    # part of the machine's regular cadence"). 1_Read-the-Inbox/programfiles/ooo_events.py writes inbox-events.jsonl after each inbox read;
+    # one `query` source per distinct event, swept with the calendars (a named event real contacts attend beats a speculative search).
+    oe = {}
+    for e in jl(os.path.join(paths.ledgers("discover"), "inbox-events.jsonl")):
+        if e.get("slug") and e.get("event_name"): oe.setdefault(e["slug"], []).append(e)
+    for s_, es in sorted(oe.items()):
+        e0 = es[0]
+        q = "%s%s conference organizer next dates call for proposals" % (e0["event_name"], (" " + e0["event_location"]) if e0.get("event_location") else "")
+        put({"id": "ooo:" + s_, "type": "query", "label": "event named in an auto-reply: %s" % e0["event_name"], "region": None, "org_type": None, "url": None,
+             "query": q, "function_test": "Find the organization that RUNS this event and list it with the event (name, dates, call for proposals, the page). "
+                                           "It is a find only if the event's audience includes early-childhood educators, providers or leaders.",
+             "icps": ["ICP-004", "ICP-006"], "priority": pri.get("calendar", 25), "status": "queued", "sweeps": 0, "last_swept": None, "next_resweep": None,
+             "yield": {"finds": 0, "new_events": 0, "people": 0, "keynoters": 0, "new_sources": 0},
+             "origin": "auto-reply: " + ", ".join(sorted({x.get("sender_domain") or "?" for x in es}))[:200],
+             "note": "as written: %s%s · \"%s\"" % (e0.get("event_dates") or "no dates", (" · " + e0["event_location"]) if e0.get("event_location") else "", (e0.get("quote") or "")[:200])})
     # every ledger row not re-derived above is kept (the old source map, sources found by earlier sweeps, swept history) — re-checked against the active ICPs
     for oid, r in old.items():
         if oid not in rows: put(dict(r))
@@ -173,7 +225,7 @@ OM2_ORG_TYPES = {"aeyc_affiliate", "head_start_assoc", "family_child_care_assoc"
                  "provincial_ece_association", "child_care_federation_or_coalition", "college_ece_programs"}
 def serves_om2(r):
     return r["type"] in OM2_TYPES or r.get("org_type") in OM2_ORG_TYPES or any(i in ("ICP-004", "ICP-006") for i in r.get("icps") or [])
-NEEDS_SEARCH = {"directory", "state_directory", "search"}
+NEEDS_SEARCH = {"directory", "state_directory", "search", "query"}
 def needs_search(r): return r["type"] in NEEDS_SEARCH and not r.get("url")
 
 REGION_ORDER = None
@@ -196,7 +248,9 @@ def next_run(run, n_src=None, n_br=None, n_q=None, machines=None):
     os.makedirs(d, exist_ok=True)
     rows = jl(SRC)
     ms = set((machines or "OM-1,OM-2").split(","))
-    cand = [r for r in rows if due(r)]
+    import claims as _claims; held = _claims.claimed("discover", me=run)   # parallel runs (2026-11-18): never sweep a source another open run holds
+    cand = [r for r in rows if due(r) and r["id"] not in held]
+    if held: print("CLAIMS: %d source(s) left to the other open run(s) that hold them (%s)" % (sum(1 for r in rows if r["id"] in held and due(r)), ", ".join(sorted(set(held.values()))[:4])))
     if ms == {"OM-2"}: cand = [r for r in cand if serves_om2(r)]          # a pass for OM-2 only sweeps OM-2 sources
     cand = sorted(cand, key=lambda r: (0 if "OM-2" in ms and serves_om2(r) else 1, r["priority"], region_rank(r), r["id"]))
     src = [r for r in cand if r["type"] != "branch"][:CFG["sources_per_night"] if n_src is None else n_src]
@@ -238,11 +292,22 @@ def next_run(run, n_src=None, n_br=None, n_q=None, machines=None):
     for b in batches: print("BATCH %s %s -> write results to %s · SEARCHES ALLOWED %d" % (b["k"], b["file"], b["result"], b["searches_allowed"]))
     print("KNOWN DOMAINS %s (%d)" % (os.path.join(d, "known-domains.txt"), len(known)))
 
+def repeat_window_days():
+    """A search is a REPEAT only inside this window (Chris 2026-11-18, audit of the first parallel supply run): the standing state-by-state
+    `query` sources are re-swept every resweep_days.query days, so their exact query must become searchable again after that long —
+    before this fix checkq refused every query ever run, which would have turned every re-sweep into a `not_found: repeat`."""
+    try: return int(CFG["resweep_days"].get("query", 120))
+    except Exception: return 120
+
 def checkq(q):
     n = normq(q)
-    hit = next((r for r in jl(SLOG) if r["norm"] == n), None)
-    print(("REPEAT (run %s, %s) — do not search this again" % (hit["run"], hit["date"])) if hit else "OK")
-    return 1 if hit else 0
+    hits = [r for r in jl(SLOG) if r["norm"] == n]
+    hit = max(hits, key=lambda r: r.get("date") or "") if hits else None
+    if hit and (hit.get("date") or "") > plus_days(TODAY, -repeat_window_days()):
+        print("REPEAT (run %s, %s) — do not search this again" % (hit["run"], hit["date"])); return 1
+    if hit: print("OK (last searched in run %s on %s — older than the %d-day repeat window)" % (hit["run"], hit["date"], repeat_window_days()))
+    else: print("OK")
+    return 0
 
 # ---------------------------------------------------------------- ingest
 def _content(rec):
@@ -250,6 +315,9 @@ def _content(rec):
 
 SCHEMA_TOP = {"id", "status", "finds", "keynoters", "new_sources", "searches", "note"}
 def ingest(run, k, path):
+    with ledger_lock(): return _ingest(run, k, path)   # one writer at a time (parallel night + supply runs, 2026-11-18)
+
+def _ingest(run, k, path):
     d = os.path.join(DRUNS, run); st_p = os.path.join(d, "state.json"); st = json.load(open(st_p))
     b = next(x for x in st["batches"] if x["k"] == k)
     res = jl(path)
@@ -293,7 +361,10 @@ def ingest(run, k, path):
         for q in r.get("searches") or []:
             n = normq(q.get("q"))
             if not n: continue
-            if n in seen_q: repeats.append(q.get("q")); continue
+            if n in seen_q:
+                last = max((x.get("date") or "" for x in jl(SLOG) if x.get("norm") == n), default="")
+                if last > plus_days(TODAY, -repeat_window_days()): repeats.append(q.get("q")); continue   # inside the window: refused
+                # older than the window (a re-swept `query` source): log it again under today's date so the window rolls forward
             seen_q.add(n); used += 1
             new_q.append({"q": q.get("q"), "norm": n, "run": run, "date": TODAY, "domains_seen": q.get("domains_seen") or [], "source_id": r.get("id")})
         s = srcs.get(r.get("id"))

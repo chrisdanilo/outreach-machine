@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE))
 import seqrules
 cal = seqrules.Calendar()
 MON = cal.slot(datetime.date(2026, 11, 2))
-th = lambda *ds, **k: {"status": "open", "stage_floor": 0, "sends": [{"date": d, "to": ["person0008@x.org"], "cc": []} for d in ds], **k}
+th = lambda *ds, **k: {"status": "open", "stage_floor": 0, "sends": [{"date": d, "to": ["person0009@x.org"], "cc": []} for d in ds], **k}
 d = seqrules.decide(th("2026-08-18", "2026-08-25"), MON, cal)
 ok("seqrules: Email 3 last due 2026-09-01 (60+ days) -> SEND at next slot", d["action"] == "SEND" and d.get("email") == 3, d["action"] + " " + d.get("reason", ""))
 d = seqrules.decide(th("2026-08-25"), MON, cal, review_hold=True)

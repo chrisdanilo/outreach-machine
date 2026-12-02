@@ -142,6 +142,7 @@ def text_of_html(h):
 def text_of_md(md):
     md = "\n".join(l for l in md.split("\n") if not l.strip().startswith("[▶"))
     md = re.sub(r"^\s*-\s+", "", md, flags=re.M)
+    md = re.sub(r"</?u>", "", md)      # underline marks (<u>**…**</u>) are formatting, not words (OM-2 Email 1 v5, 2026-11-13)
     md = md.replace("**", "")
     md = re.sub(r"(?<![\w*])\*(\w[^*]*?)\*(?![\w*])", r"\1", md)
     return re.sub(r"\s+", " ", md).strip()
@@ -151,6 +152,13 @@ def body_for(machine, greeting):
     t = e1_template(machine)
     if "{Names}" not in t: raise SystemExit("FAIL CLOSED: %s Email 1 template has no {Names}" % machine)
     return t.replace("{Names}", _esc(greeting))
+
+
+def link_of(body):
+    """The link Gate 7 must find clean in a draft: the first link in the approved body itself (2026-11-13, OM-2 Email 1 v5).
+    Read from the same body that ships, so a template change can never leave the check looking for the old link."""
+    m = re.search(r'href="([^"]+)"', body or "")
+    return m.group(1) if m else None
 
 
 # ------------------------------------------------------------------ subject short name + greeting
@@ -373,6 +381,31 @@ def why_not(o, idx, redo=False):
     return None
 
 
+CLAIM_HOURS = 24
+def claimed_elsewhere(d=None):
+    """ANY-TIME RUNS (Chris 2026-11-17). {org_id: run} for every org another draft run is working on right now, so two draft
+    runs open at the same moment never draft the same org. A run claims the orgs in its candidates.json from the moment it
+    selects them until its drafts are in the master list: i.e. while it is not yet recorded, or recorded after the last
+    rebuild. Runs older than CLAIM_HOURS, rehearsals and this run itself claim nothing."""
+    import time as _t
+    out = {}; root = paths.runs("draft"); me = os.path.abspath(d) if d else None
+    try: built = os.path.getmtime(paths.ORGS)
+    except OSError: built = 0
+    for name in sorted(os.listdir(root)):
+        rd = os.path.join(root, name); cp = os.path.join(rd, "candidates.json")
+        if os.path.abspath(rd) == me or name.startswith("rehearsal") or not os.path.exists(cp): continue
+        if _t.time() - os.path.getmtime(cp) > CLAIM_HOURS * 3600: continue
+        st = rj(os.path.join(rd, "state.json"), {})
+        sp = os.path.join(rd, "summary.json")
+        if st.get("recorded") and os.path.exists(sp) and os.path.getmtime(sp) <= built: continue    # finished AND already in the master list
+        rows = (rj(cp, {}) or {}).get("rows") or []
+        if st.get("gated"):      # after its Gmail gate a run keeps only the orgs it is really drafting; its spares are free again
+            keep = {p_.get("org_id") for p_ in rj(os.path.join(rd, "draft-params.json"), []) or []}
+            if keep - {None}: rows = [r for r in rows if r.get("org_id") in keep]
+        for r in rows: out.setdefault(r["org_id"], name)
+    return out
+
+
 def priority(o):
     m = o["owner_machine"]
     if m == "OM-2":
@@ -466,9 +499,15 @@ def step_select(d, s):
     # on top of the night's drafts — the nightly ceiling does not apply; every other check (why_not, Gmail checks, Gate 7) is unchanged.
     only = rj(os.path.join(d, "only.json"))
     if only: orgs = [o for o in orgs if o["org_id"] in set(only.get("org_ids") or [])]
+    # GMAIL RELEASE (Chris 2026-11-17): overrides.json gmail_release names threads that are not outreach to that org (its newsletter
+    # in Chris's inbox); the Gmail history check ignores exactly those thread ids, the same way it accepts a handoff's prior threads.
+    released = collections.defaultdict(list)
+    for e in (rj(paths.OVERRIDES, {}) or {}).get("gmail_release") or []: released[e["org_id"]] += list(e.get("threads") or [])
     elig, why = [], collections.Counter()
+    claims = {} if (redo or is_reh(d)) else claimed_elsewhere(d)     # any-time runs (2026-11-17): never draft an org another open run holds
     for o in orgs:
         w = why_not(o, idx, redo=bool(redo))
+        if not w and o["org_id"] in claims: w = "being drafted by another open draft run"
         if not w and short_name(o, shorts)[1].startswith("HOLD"):
             w = "subject name unreadable (inverted article / abbreviation) — Chris to give the short name"
         if w: why[(o.get("owner_machine"), w.split(" (")[0].split(":")[0])] += 1; continue
@@ -491,7 +530,7 @@ def step_select(d, s):
                           "subject": M["subject"][m].replace("{Short}", short), "flags": fl + [f for f in o.get("flags") or [] if f.startswith("⚠")],
                           "event": (o.get("outreach") or {}).get("event"), "edition_date": (o.get("outreach") or {}).get("edition_date"),
                           "why": (o.get("outreach") or {}).get("why"), "all_events": (o.get("outreach") or {}).get("all_events"), "best_fit_why": (o.get("outreach") or {}).get("best_fit_why"),
-                          "query_sent": q, "query_drafts": dq, "prior_threads": (o.get("handoff") or {}).get("prior_threads") or [],
+                          "query_sent": q, "query_drafts": dq, "prior_threads": ((o.get("handoff") or {}).get("prior_threads") or []) + released.get(o["org_id"], []),
                           "supersedes": (redo.get(o["org_id"]) or {}).get("old_draft_id"), "supersedes_message": (redo.get(o["org_id"]) or {}).get("old_message_id")})
     wj(os.path.join(d, "candidates.json"), {"eligible": {m: sum(1 for o in elig if o["owner_machine"] == m) for m in MACHINES},
                                             "not_eligible": {"%s · %s" % k: v for k, v in sorted(why.items(), key=lambda x: (str(x[0][0]), x[0][1]))},
@@ -536,14 +575,14 @@ def step_gate(d, s, cands, labs):
     params = []
     reh = is_reh(d)
     for i, c in enumerate(order, 1):
-        m = c["machine"]; att = M["attachment"][m]
+        m = c["machine"]; att = M["attachment"][m]; body = body_for(m, c["greeting"])
         params.append({"create_order": i, "n": c["n"], "org_id": c["org_id"], "org_name": c["org_name"], "machine": m,
                        "zapier": {"selected_api": D["zapier"]["selected_api"], "action": D["zapier"]["action"], "tool_name": D["zapier"]["tool_name"]},
                        "params": {"to": [ME] if reh else [c["to"]["email"]], "cc": [] if reh else [p["email"] for p in c["cc"]], "bcc": [D["hubspot_bcc"]],
-                                  "subject": ("[REHEARSAL — do not send] " + c["subject"]) if reh else c["subject"], "body_type": "html", "body": body_for(m, c["greeting"]),
+                                  "subject": ("[REHEARSAL — do not send] " + c["subject"]) if reh else c["subject"], "body_type": "html", "body": body,
                                   "label_ids": [labs[TEST_LABEL]] if reh else [labs[m], labs[m + "/0"]], "signature": "{{SIGNATURE}}", "signature_delimiter": False,
                                   "file": ["{{E1_FILE}}"]},
-                       "attachment": att})
+                       "attachment": att, "link": link_of(body)})
     wj(os.path.join(d, "draft-params.json"), params)
     wj(os.path.join(d, "held.json"), held)
     s["gated"] = True; st_save(d, s)
@@ -625,8 +664,9 @@ def cmd_next(a):
             print("STEP 5 VERIFY — GATE 7 (%s, draft %s):" % (p["org_name"], did))
             print("  1) get_draft(draftId=%s, messageFormat RAW). The result is ~6 MB, so it lands in a file in the cloud workspace." % did)
             print("  2) Once per session, stage 5_Draft/programfiles/gate7.py to the cloud (device_stage_files). In the CLOUD shell run (python3 -I):")
-            print("     python3 -I <staged gate7.py> --file <that saved result file> --want %s:%d --tol %s --bcc %s --video %s --to %s %s --subject %s --out <cloud>/gate7_%d.json"
-                  % (p["attachment"]["filename"], p["attachment"]["size_bytes"], D["attachment_tolerance_pct"], D["hubspot_bcc"], D["video_url"],
+            link = p["link"] if "link" in p else D["video_url"]   # drafts gated before 2026-11-13 carry no link of their own: they keep the old video check
+            print("     python3 -I <staged gate7.py> --file <that saved result file> --want %s:%d --tol %s --bcc %s %s--to %s %s --subject %s --out <cloud>/gate7_%d.json"
+                  % (p["attachment"]["filename"], p["attachment"]["size_bytes"], D["attachment_tolerance_pct"], D["hubspot_bcc"], ("--video %s " % link) if link else "",
                      " ".join(pr["to"]), ("--cc " + " ".join(pr["cc"])) if pr["cc"] else "--cc", json.dumps(pr["subject"]), n))
             print("  3) Copy that small verdict file to the Mac as %s (device_commit_files, or a quoted heredoc of its one line). Then rerun next." % g7)
             return 0
@@ -718,6 +758,39 @@ def cmd_candidates(a):
     return 0
 
 
+def cmd_supply(a):
+    """THE SHELF, any time (Chris 2026-11-17). Read-only: no lock, no rebuild, no Gmail. Prints how many orgs are ready to be
+    drafted right now per machine, and what is holding the rest."""
+    import time as _t
+    orgs = load_orgs(); idx = indexes(orgs); shorts = cards_shorts(); claims = claimed_elsewhere()
+    ready = collections.Counter(); held = collections.Counter()
+    for o in orgs:
+        m = o.get("owner_machine")
+        if m not in MACHINES: continue
+        w = why_not(o, idx)
+        if not w and o["org_id"] in claims: w = "being drafted by another open draft run"
+        if not w and short_name(o, shorts)[1].startswith("HOLD"): w = "subject name unreadable — Chris to give the short name"
+        if w: held[(m, w.split(" (")[0].split(":")[0])] += 1
+        else: ready[m] += 1
+    age = (_t.time() - os.path.getmtime(paths.ORGS)) / 60
+    lk = rj(paths.LOCK, {}) or {}
+    print("SUPPLY — orgs ready to draft right now (master list rebuilt %s ago; lock: %s)" % (
+        ("%d min" % age) if age < 120 else ("%.1f h" % (age / 60)), ("held by " + lk["holder"]) if lk.get("holder") else "free"))
+    for m in MACHINES:
+        print("  %-5s READY %4d   (minimum per night %d, ceiling %d)" % (m, ready[m], M["minimum"][m], M["max_per_night"][m]))
+    print("  Ready = fit, open, has recipients, no thread yet. The Gmail history check at draft time usually holds a few more.")
+    print("WAITING — closest to ready, by what holds them:")
+    for m in MACHINES:
+        rows = sorted([(n, w) for (mm, w), n in held.items() if mm == m], reverse=True)
+        want = ("doubtful fit", "no ready recipient set", "outreach not open", "being drafted", "subject name", "shares ")
+        for n, w in rows:
+            if w.startswith(want): print("  %-5s %5d  %s" % (m, n, w))
+    if getattr(a, "all", False):
+        print("EVERYTHING ELSE:")
+        for (m, w), n in sorted(held.items(), key=lambda x: (x[0][0], -x[1])): print("  %-5s %5d  %s" % (m, n, w))
+    return 0
+
+
 def cmd_render(a):
     print(body_for(a.machine, a.greeting)); return 0
 
@@ -727,6 +800,7 @@ def main():
     x = sp.add_parser("next"); x.add_argument("--run", required=True); x.add_argument("--redo", help="JSON list [{org_id, old_draft_id, old_message_id}]: re-draft these orgs, replacing their unsent drafts (Chris 2026-11-04)"); x.set_defaults(f=cmd_next)
     x = sp.add_parser("show"); x.add_argument("--run", required=True); x.add_argument("--n", type=int, required=True); x.set_defaults(f=cmd_show)
     x = sp.add_parser("candidates"); x.add_argument("--machine"); x.set_defaults(f=cmd_candidates)
+    x = sp.add_parser("supply"); x.add_argument("--all", action="store_true"); x.set_defaults(f=cmd_supply)
     x = sp.add_parser("render"); x.add_argument("--machine", required=True); x.add_argument("--greeting", required=True); x.set_defaults(f=cmd_render)
     a = ap.parse_args(); sys.exit(a.f(a))
 

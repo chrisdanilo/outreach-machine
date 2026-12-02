@@ -5,13 +5,15 @@ Job in one sentence: before the night run, sweep the due sources, qualify what w
 rules on the triggers), and find people — so the night run starts on a stocked shelf and spends its time on drafts.
 
 It is the night run's little sibling and reuses everything: the same step launchers (run.py discover|qualify|people), the same
-lock file (holder "supply-run", nesting exactly like "night-run"), the same settings file (block "supply"), the same ledgers.
+lock program (holder "supply-run", nesting exactly like "night-run"), the same settings file (block "supply"), the same ledgers.
 Differences, on purpose:
   - It NEVER drafts, never reads or writes Gmail, never sends, never writes a send list. Steps: discover → qualify → events → people → shelf.
-  - It is TIMED: a hard stop (settings supply.hard_stop_local, 04:30 MT) so it has released everything before the 06:52 ET send task.
-    Started by hand in the daytime, the hard stop is 19:30 MT so it is gone before the 20:41 night run. Unfinished steps are skipped and reported.
-  - One pass, fixed caps (settings supply.caps) — its own session has its own 200-web-search platform budget.
-  - It yields if a night run is alive (the shared lock), and the night run's steps yield to it the same way.
+  - It is TIMED: a night start (before settings supply.hard_stop_local, 04:30 MT) stops there so the morning report sees a finished shelf;
+    a start at any other hour (Chris firing the task by hand) gets settings supply.manual_hours as its time box. Unfinished steps are skipped and reported.
+  - One pass, fixed caps (settings supply.caps), OM-2 first (Chris 2026-11-18: "maximize qualified leads", "make sure OM-2 never runs dry").
+  - PARALLEL (Chris 2026-11-18: "run the supply run while also running the night run"): it holds its OWN lock lane (.outreach-supply-lock),
+    so it never yields to a night run and a night run never yields to it; only a second live supply run makes it yield. Its pickers and the
+    night run's skip each other's claimed orgs and sources (claims.py), and the discovery ledger is written under a file lock.
 Usage (the launcher prints these): start | next | done --step S --status ok|partial|failed|skipped --note "…" | credits --remaining N | finish | status
 """
 import argparse, datetime as dt, json, os, subprocess, sys
@@ -58,14 +60,13 @@ def next_free_run(run):
     return run
 
 def deadline_for(t):
-    """Hard stop for a run started at t (MT). Night-time start (before the stop) → today's hard_stop_local. Daytime start → 19:30,
-    so the run is gone before the 20:41 night run. A start between 19:30 and midnight is refused — too close to the night run."""
+    """Hard stop for a run started at t (MT). A night start (before hard_stop_local) → today's hard_stop_local, so the morning report
+    sees a finished shelf. Any other start (Chris firing the task by hand, 2026-11-18) → start + supply.manual_hours: the night run no
+    longer shares this run's lock, so there is nothing to clear the way for."""
     loc = t.astimezone(MT); hh, mm = map(int, SP["hard_stop_local"].split(":"))
     stop = loc.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if loc < stop: return stop
-    evening = loc.replace(hour=19, minute=30, second=0, microsecond=0)
-    if loc < evening: return evening
-    return None
+    if loc < stop: return stop, "night start"
+    return loc + dt.timedelta(hours=float(SP.get("manual_hours", 6))), "manual start + %sh" % SP.get("manual_hours", 6)
 def past_deadline(st): return st.get("deadline") and now() >= dt.datetime.fromisoformat(st["deadline"])
 def mtfmt(t): return dt.datetime.fromisoformat(t).astimezone(MT).strftime("%H:%M") if t else "—"
 
@@ -98,7 +99,14 @@ COMMON = ("Skip that order set's MOUNT step (already mounted). Its LOCK line pri
           "correct (the supply lock covers the whole run). Do not run its REPORT step; the supply run reports once at the end. "
           "Run at most %d browser helpers at a time; each closes its own tab. HARD STOP RULE (2026-11-08): never start a helper batch that cannot finish "
           "before the hard stop (allow ~6 min per batch); leave such batches PENDING (not ingested, never marked unreadable) and checkpoint the step partial "
-          "with the count left pending — a squeezed helper's empty answers must not push an org back 3 days." % SP.get("max_browser_helpers", 5))
+          "with the count left pending — a squeezed helper's empty answers must not push an org back 3 days. "
+          "PARALLEL RUNS (Chris 2026-11-18): a night run may be working at the same time — the pickers already skip each other's orgs (a CLAIMS line says how many). "
+          "Helpers read with Firecrawl first (WEB-TOOLS.md); the Browser pane is ONE pane shared with that run, so a helper opens it only for a page Firecrawl "
+          "cannot read or a hidden address, runs navigate and the capture JavaScript back to back, checks the capture's url is the page it asked for, and never "
+          "stores a capture of another page. "
+          "HEARTBEAT (audit 2026-11-18): this run's lock is only refreshed by `next`/`done`; a long step (qualify ran 36 min on 200 orgs) with none of those "
+          "would look dead after lock.stale_hours_for_second_start and let a second supply run start on top of this one — so after EVERY helper round, right "
+          "after its ingests, run: python3 _shared/orchestrator/lock.py beat supply-run" % SP.get("max_browser_helpers", 5))
 
 OVERRIDE = os.path.join(SDIR, "deadline-override.json")   # one-time manual deadline (Chris 2026-11-08: "run again and load up for tonight") — consumed by the next start
 def take_override(t):
@@ -111,22 +119,22 @@ def take_override(t):
     return dl if dl > t else None
 
 def cmd_start(a):
-    t = now(); ov = take_override(t); dl = ov or deadline_for(t)
+    t = now(); ov = take_override(t); dl, kind = (ov, "one-time override") if ov else deadline_for(t)
     if ov: print("ONE-TIME DEADLINE OVERRIDE in force: hard stop %s MT (%s). A night run that fires meanwhile yields to this run; it is fired by hand afterwards." % (ov.astimezone(MT).strftime("%H:%M"), (rj(OVERRIDE + ".used-" + t.astimezone(MT).strftime("%Y%m%d-%H%M"), {}) or {}).get("reason", "manual")))
-    if dl is None:
-        print("REFUSED: it is %s MT — too close to the night run (20:41). The supply run starts at ~1 AM, or by hand before 19:30 MT. Do nothing else." % t.astimezone(MT).strftime("%H:%M")); return 2
     run = a.run or next_free_run(default_run(t))
     rc, out = lock("acquire", HOLDER, "--fire", run, "--exclusive", "--stale-hours", str(SP["stale_hours_for_second_start"]))
     print(out)
     if rc != 0:
-        print("YIELD: another run holds the outreach lock (a night run or another supply run, alive within %.0f h). Do nothing else; report \"yielded\"." % SP["stale_hours_for_second_start"]); return 2
+        print("YIELD: another supply run is alive (within %.0f h) in the supply lane. Do nothing else; report \"yielded\"." % SP["stale_hours_for_second_start"]); return 2
     st = load(run); st.setdefault("timing", [])
     resumed = bool(st["steps"])
     st.update({"run": run, "status": "running", "deadline": iso(dl)}); st.setdefault("started", iso(t))
     ev(st, ("RESUMED at step %s" % first_open(st)) if resumed else "STARTED")
     save(st); setcur(st, first_open(st) or "shelf")
-    print("SUPPLY RUN %s · %s · hard stop %s MT · steps %s · caps %s · NEVER drafts, NEVER touches Gmail, NEVER sends." % (
-        run, "RESUMED" if resumed else "fresh start", dl.strftime("%H:%M"), " → ".join(STEPS), json.dumps(CAPS)))
+    _, nl = lock("status"); night_alive = "HELD BY night-run" in nl
+    print("SUPPLY RUN %s · %s · hard stop %s MT (%s) · steps %s · caps %s · OM-2 first · NEVER drafts, NEVER touches Gmail, NEVER sends.%s" % (
+        run, "RESUMED" if resumed else "fresh start", dl.astimezone(MT).strftime("%H:%M"), kind, " → ".join(STEPS), json.dumps(CAPS),
+        " A NIGHT RUN IS ALIVE RIGHT NOW: both runs continue side by side (own lock lanes, claims keep them off each other's orgs)." if night_alive else ""))
     print("Now run: python3 _shared/orchestrator/supplyrun.py next"); return 0
 
 def cmd_next(a):
@@ -155,21 +163,27 @@ def cmd_next(a):
     R = st["run"]; ms = ",".join(MACHINES)
     print("STEP %d/%d · %s · run %s · hard stop %s MT (now %s)" % (STEPS.index(s) + 1, len(STEPS), s.upper(), R, mtfmt(st["deadline"]), now().astimezone(MT).strftime("%H:%M")))
     if s == "discover":
+        dms = S["discovery"].get("machines_override") or ms      # Chris 2026-11-11: OM-2-only discovery while the OM-1 backlog is worked down
         print("  Follow the orders printed by: python3 \"$MK/_shared/orchestrator/run.py\" discover — with RUN=%s, steps 2–6. Its  discover.py next  call becomes: "
               "python3 2_Discover/programfiles/discover.py next --run %s --machines %s --sources %d --branches %d --searches %d  "
-              "(OM-2 sources first with their searches protected; every helper is told its SEARCHES ALLOWED). If it picks nothing, checkpoint ok \"nothing due\". %s"
-              % (R, R, ms, CAPS["discover_sources"], CAPS["discover_branches"], CAPS["discover_searches"], COMMON))
+              "(%s; every helper is told its SEARCHES ALLOWED). If it picks nothing, checkpoint ok \"nothing due\". %s"
+              % (R, R, dms, CAPS["discover_sources"], CAPS["discover_branches"], CAPS["discover_searches"],
+                 ("DISCOVERY IS OM-2 ONLY — settings discovery.machines_override, Chris 2026-11-11: conferences-first; OM-1 directories are not swept" if S["discovery"].get("machines_override") else "OM-2 sources first with their searches protected"), COMMON))
     elif s == "qualify":
         print("  Follow the orders printed by: python3 \"$MK/_shared/orchestrator/run.py\" qualify — with RUN=%s, steps 2–8. Its  qualify.py next  call becomes: "
-              "python3 3_Qualify/programfiles/qualify.py next --run %s --cap %d  (every machine; non-Head Start first, then Head Start grantees largest first). "
+              "python3 3_Qualify/programfiles/qualify.py next --run %s --cap %d --prefer OM-2  (every machine, OM-2 candidates first — Chris 2026-11-18; "
+              "then non-Head Start first, then Head Start grantees largest first). "
               "If it picks nothing, checkpoint ok \"nothing to qualify\". %s" % (R, R, CAPS["qualify"], COMMON))
     elif s == "events":
         print("  EVENT CERTAINTY (Rulebook F7, Chris 2026-11-08): python3 3_Qualify/programfiles/events.py next --run %s --cap %d — do exactly the one step it prints until EVENTS DONE. %s"
               % (R, CAPS["events"], COMMON))
     elif s == "people":
         print("  Follow the orders printed by: python3 \"$MK/_shared/orchestrator/run.py\" people — with RUN=%s, steps 2–9 (9 = rebuild + release). Its  people.py next  call becomes: "
-              "python3 4_People/programfiles/people.py next --run %s --machine %s --cap %d . If it picks nothing, checkpoint ok \"nothing to find\". %s"
-              % (R, R, ms, CAPS["people"], COMMON))
+              "python3 4_People/programfiles/people.py next --run %s --machine %s --cap %d  (OM-2 orgs are picked first). If it picks nothing, checkpoint ok \"nothing to find\". "
+              "APOLLO CEILING for this run (settings supply.caps.apollo_credits, Chris 2026-11-18): at most %d paid Apollo calls across the H7 sweep and the identity checks — "
+              "hand the Haiku helpers only that many sweep-items lines (most relevant roles first, as the list is ordered); the rest stay un-queried for the next run. "
+              "Record credits as always; the night run spends from its own ceiling. %s"
+              % (R, R, ms, CAPS["people"], int(CAPS.get("apollo_credits", 150)), COMMON))
     elif s == "shelf":
         print("  (a) cd \"$ENG\" && python3 _shared/master/build_master.py   (b) python3 _shared/orchestrator/supplyrun.py shelf   — measures and records the shelf the night run will start on. Then checkpoint ok.")
     print("  When the step is complete: python3 _shared/orchestrator/supplyrun.py done --step %s --status ok|partial|failed --note \"<one line with counts>\" ; then python3 _shared/orchestrator/supplyrun.py next" % s)

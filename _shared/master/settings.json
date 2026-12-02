@@ -1,12 +1,20 @@
 {
  "_README": "THE one settings file (Chris 2026-11-03). Shared sections apply to every machine; 'machines' holds one block per outreach machine with IDENTICAL keys — a new machine is a copy of one block plus a template (Rulebook §5). Paths: {root} = Automations/, {master} = _shared/master/, {marketing} = Marketing/. Where everything lives: _shared/orchestrator/paths.py. The 'why' behind each number is in RULEBOOK.md (Appendix A).",
  "_holidays_note": "Federal Reserve schedule: a holiday on Saturday is not observed (Fed open the Friday before); a holiday on Sunday is observed Monday. 2026-07-04, 2027-06-19 and 2027-12-25 fall on Saturdays.",
- "as_of": "2026-11-11",
+ "as_of": "2026-12-01",
+ "claims": {
+  "_why": "Chris 2026-11-18 (parallel runs): an org or source in another run's batch files is skipped by every picker until that run is finished and the master list rebuilt, or it has been quiet this many hours (a crashed run).",
+  "hours": 12
+ },
  "discovery": {
   "_README": "Discovery engine caps and order (Rulebook D; Stage 4 2026-10-31). Lower priority sweeps first. Re-sweep intervals reused from Machine 2.",
+  "_machines_override_why": "Chris 2026-11-11 (live): OM-1 backlog is huge (182 ready / 1221 people-to-find / 511 unqualified); until he lifts it, EVERY discovery pass (night run, supply run, daytime passes) sweeps OM-2 sources only (--machines OM-2) with a conferences-first approach: conferences, venues and keynote speakers first, each find's speakers and partner events feeding the next pass. Set to null to restore machines-as-needed.",
   "_om2_search_share_why": "Chris 2026-11-06 (option 2): when a discover run serves both machines, OM-2 batches get this share of the run's searches",
   "_priority_why_2026_11_10": "Chris 2026-11-10 (Issue 1, option b): conference discovery works umbrella list pages and association directories first (88% of association finds are clear fits vs 38% for broad event sources), then calendars, keynoters, partners, branch events (Rulebook D6)",
+  "_query_priority_why": "query templates sweep after every real discovered source that is due (partners 50) and before branch events (60): a swept partner page is surer than a speculative search, but with the OM-2 calendars all re-swept the queries are what keeps the top of the funnel full",
+  "_query_templates_why": "Chris 2026-11-18 (live: 'seed new OM-2 source types' so the conference machine never runs dry): one standing 'query' source per (ICP, region, template) — see discover.py query_sources. {state} = the region's full name (region_names). Each query costs 1-3 searches from the batch's allowance; re-swept after resweep_days.query. Edit the templates freely; build-sources re-derives the rows and keeps their sweep history.",
   "branch_events_per_night": 25,
+  "machines_override": "OM-2",
   "om2_search_share": 0.7,
   "partner_pages_file": "2_Discover/ledgers/partner-pages.jsonl",
   "priority": {
@@ -18,8 +26,88 @@
    "keynoter": 40,
    "list": 5,
    "partners": 50,
+   "query": 55,
    "state_directory": 40,
    "venue": 70
+  },
+  "query_templates": {
+   "ICP-004": [
+    "{state} Association for the Education of Young Children annual conference 2027",
+    "{state} Head Start Association conference 2027",
+    "{state} family child care association conference 2027"
+   ],
+   "ICP-006": [
+    "{state} infant mental health association conference 2027",
+    "{state} early childhood education conference 2027 call for proposals",
+    "{state} early learning summit 2027 keynote"
+   ]
+  },
+  "region_names": {
+   "AB": "Alberta",
+   "AK": "Alaska",
+   "AL": "Alabama",
+   "AR": "Arkansas",
+   "AZ": "Arizona",
+   "BC": "British Columbia",
+   "CA": "California",
+   "CO": "Colorado",
+   "CT": "Connecticut",
+   "DC": "Washington DC",
+   "DE": "Delaware",
+   "FL": "Florida",
+   "GA": "Georgia",
+   "HI": "Hawaii",
+   "IA": "Iowa",
+   "ID": "Idaho",
+   "IL": "Illinois",
+   "IN": "Indiana",
+   "KS": "Kansas",
+   "KY": "Kentucky",
+   "LA": "Louisiana",
+   "MA": "Massachusetts",
+   "MB": "Manitoba",
+   "MD": "Maryland",
+   "ME": "Maine",
+   "MI": "Michigan",
+   "MN": "Minnesota",
+   "MO": "Missouri",
+   "MS": "Mississippi",
+   "MT": "Montana",
+   "NB": "New Brunswick",
+   "NC": "North Carolina",
+   "ND": "North Dakota",
+   "NE": "Nebraska",
+   "NH": "New Hampshire",
+   "NJ": "New Jersey",
+   "NL": "Newfoundland and Labrador",
+   "NM": "New Mexico",
+   "NS": "Nova Scotia",
+   "NT": "Northwest Territories",
+   "NU": "Nunavut",
+   "NV": "Nevada",
+   "NY": "New York",
+   "OH": "Ohio",
+   "OK": "Oklahoma",
+   "ON": "Ontario",
+   "OR": "Oregon",
+   "PA": "Pennsylvania",
+   "PE": "Prince Edward Island",
+   "PR": "Puerto Rico",
+   "QC": "Quebec",
+   "RI": "Rhode Island",
+   "SC": "South Carolina",
+   "SD": "South Dakota",
+   "SK": "Saskatchewan",
+   "TN": "Tennessee",
+   "TX": "Texas",
+   "UT": "Utah",
+   "VA": "Virginia",
+   "VT": "Vermont",
+   "WA": "Washington State",
+   "WI": "Wisconsin",
+   "WV": "West Virginia",
+   "WY": "Wyoming",
+   "YT": "Yukon"
   },
   "region_order": [
    "TX",
@@ -96,6 +184,7 @@
    "keynoter": 60,
    "list": 60,
    "partners": 180,
+   "query": 120,
    "state_directory": 120,
    "venue": 90
   },
@@ -137,6 +226,8 @@
   "gmail_dir": "{master}/seeds/gmail-2026-10-31/pull",
   "gmail_threads_2026_10_31": "{master}/seeds/gmail-2026-10-31/threads",
   "hs_grantees_csv": "{marketing}/Lists/conference-pipeline/head-start-grantees/HS_Grantees_by_Size_2026-10-23.csv",
+  "legacy_contacted_json": "{marketing}/Lists/ccr-r-pipeline/contacted-orgs.json",
+  "legacy_contacted_md": "{marketing}/Lists/CCRR-Suppression-Already-Contacted.md",
   "m1_candidates": "{master}/seeds/OM-1/candidates.jsonl",
   "m1_contacted_jsonl": "{root}/_shared/machines/OM-1/contacted.jsonl",
   "m1_hubspot_suppression": "{master}/seeds/OM-1/hubspot-suppression.md",
@@ -164,7 +255,7 @@
     "source_message_id": "<id>"
    },
    "catch_all_domains": [
-    "behively.org",
+    "client.example",
     "capcjc.org",
     "caplp.org",
     "cfc-ca.org",
@@ -177,12 +268,12 @@
     "ecresourcecenter.org"
    ],
    "cleanup_departed": {
-    "person0377@4-c.org": {
+    "person0531@4-c.org": {
      "date": "2026-10-12",
      "evidence": "[auto-reply quote redacted]",
      "org": "[org]"
     },
-    "person1837@childresource.org": {
+    "person2656@childresource.org": {
      "date": "2026-09-23",
      "evidence": "[auto-reply quote redacted]",
      "org": "[org]"
@@ -190,7 +281,7 @@
    },
    "cluster": "CL-Q2-26",
    "domain_aliases": {
-    "4calameda.org": "4c-alameda.org",
+    "4calameda.org": "client.example",
     "4cspassaic.org": "4cspassaic.net",
     "672care.org": "douglasesd.k12.or.us",
     "anprojectact.org": "abilitiesnetwork.org",
@@ -223,7 +314,7 @@
     "childcareillinois.org": "salcommunityservices.org",
     "childcarepartnership.org": "wdeoc.org",
     "childcarerockland.org": "rocklandchildcare.org",
-    "childcarescc.org": "sccoe.org",
+    "client.example": "client.example",
     "childcarewestchester.org": "cccwny.org",
     "childfamilyresources.org": "cfraz.org",
     "client.example": "client.example",
@@ -248,11 +339,11 @@
     "client.example": "client.example",
     "hcccrr.weebly.com": "harnett.org",
     "hhs.nd.gov": "nd.gov",
-    "idahostars.org": "uidaho.edu",
+    "client.example": "client.example",
     "iredellsmartstart.org": "icpyc.org",
     "leapccrr.org": "augusta.edu",
     "llboearlychildhood.com": "llojibwe.net",
-    "mc3web.org": "mc3.org",
+    "client.example": "client.example",
     "minus9to5.org": "odu.edu",
     "mrtq.org": "maine.edu",
     "netxworkforce.org": "netxworks.org",
@@ -483,22 +574,22 @@
     }
    },
    "hard_bounces": {
-    "person1725@ywcanwil.org": {
+    "person2498@ywcanwil.org": {
      "dsn": "550 5.1.1 Recipient address rejected: User unknown",
      "org": "[org]",
      "sent": "2026-09-23"
     },
-    "person2151@tvoc.org": {
+    "person3141@tvoc.org": {
      "dsn": "550 5.4.1 Recipient address rejected: Access denied [SJ1PEPF00001CDF.namprd05.prod.outlook.com]",
      "org": "[org]",
      "sent": "2026-09-04"
     },
-    "person0315@four-c.org": {
+    "person0446@four-c.org": {
      "dsn": "550 message blocked",
      "org": "[org]",
      "sent": "2026-09-24"
     },
-    "person0462@client.example": {
+    "person0655@client.example": {
      "dsn": "",
      "org": "[org]",
      "sent": "2026-08-11"
@@ -508,7 +599,7 @@
      "org": "[org]",
      "sent": "2026-08-17"
     },
-    "person0974@salcommunityservices.org": {
+    "person1389@salcommunityservices.org": {
      "dsn": "550 5.1.1 Address not found / unable to receive mail",
      "org": "[org]",
      "sent": "2026-09-24"
@@ -518,7 +609,7 @@
      "org": "[org]",
      "sent": "2026-08-31"
     },
-    "person1084@vibrantfuturesmi.org": {
+    "person1543@vibrantfuturesmi.org": {
      "dsn": "550 5.1.1 Recipient address rejected: User unknown",
      "org": "[org]",
      "sent": "2026-10-14"
@@ -533,52 +624,52 @@
      "org": "[org]",
      "sent": "2026-08-28"
     },
-    "person1270@rutgers.edu": {
+    "person1811@rutgers.edu": {
      "dsn": "550 5.1.1 address not found",
      "org": "[org]",
      "sent": "2026-10-01"
     },
-    "person1358@four-c.org": {
+    "person1948@four-c.org": {
      "dsn": "550 message blocked",
      "org": "[org]",
      "sent": "2026-09-24"
     },
-    "person1544@chsofnj.org": {
+    "person2225@chsofnj.org": {
      "dsn": "550 5.4.1 recipient rejected: access denied",
      "org": "[org]",
      "sent": "2026-10-01"
     },
-    "person1669@clackesd.org": {
+    "person2411@clackesd.org": {
      "dsn": "550 5.2.1 The email account that you tried to reach does not exist / address not found",
      "org": "[org]",
      "sent": "2026-10-06"
     },
-    "person1919@four-c.org": {
+    "person2772@four-c.org": {
      "dsn": "550 message blocked (DSN: blocked, not \"no such user\")",
      "org": "[org]",
      "sent": "2026-09-24"
     },
-    "person1928@sccapinc.org": {
+    "person2786@sccapinc.org": {
      "dsn": "",
      "org": "[org]",
      "sent": "2026-08-12"
     },
-    "person1930@salcommunityservices.org": {
+    "person2791@salcommunityservices.org": {
      "dsn": "550 5.1.1 Address not found / unable to receive mail",
      "org": "[org]",
      "sent": "2026-09-24"
     },
-    "person2120@elcfv.org": {
+    "person3092@elcfv.org": {
      "dsn": "",
      "org": "[org]",
      "sent": "2026-08-17"
     },
-    "person2806@workforcesolutionscb.org": {
+    "person4124@workforcesolutionscb.org": {
      "dsn": "",
      "org": "[org]",
      "sent": "2026-08-24"
     },
-    "person2819@projectchild.net": {
+    "person4143@projectchild.net": {
      "dsn": "550 No mailbox by that name is currently available",
      "org": "[org]",
      "sent": "2026-09-23"
@@ -650,7 +741,7 @@
    "_existing_clients_note": "PUBLIC COPY: 13 client entries removed (each is {domains: [...], folder, name, why}). Rulebook C4: existing clients are excluded by org domain AND every recipient domain.",
    "attachment": {
     "filename": "SpeakerGuide_2027.pdf",
-    "size_bytes": 3414709,
+    "size_bytes": 3524987,
     "source_message_id": "<id>"
    },
    "catch_all_domains": [],
@@ -675,7 +766,7 @@
      "connection": "chris@chrisdanilo.com",
      "email_1_attachment": {
       "filename": "SpeakerGuide_2027.pdf",
-      "size_bytes": 3414709,
+      "size_bytes": 3524987,
       "source_message_id": "<id>"
      },
      "email_3_attachment": {
@@ -921,11 +1012,17 @@
    "sendlist": "sendlist"
   },
   "loop": {
+   "_apollo_credit_floor_2026_11_19": "Chris 2026-11-19 (live, during night run 2026-11-19): spend below the old 500 floor tonight so OM-2 people lookups can run; floor set to 140 (keeps 140 in reserve until the 2026-12-03 reset; nightly cap 400 unchanged). Was 500.",
    "_apollo_floor_why": "people-step Apollo lookups stop when the cycle's remaining credits fall below this (Claude default 2026-10-31)",
+   "_apollo_nightly_cap_why": "Chris 2026-11-12: at most 400 Apollo credits per night (spend pre-approved, see people.apollo.standing_approval); people-step lookups stop when tonight's spend reaches it",
    "_max_passes_why": "last-resort runaway guard (Chris 2026-10-31); hitting it is reported",
    "_no_progress": "a machine whose full pass adds 0 drafts, 0 new people-ready orgs and 0 newly qualified orgs is supply-exhausted for the night (Chris 2026-10-31)",
-   "apollo_credit_floor": 500,
-   "max_passes": 25
+   "_total_minimum_why": "Chris 2026-11-13: at least 50 Email 1 drafts in the outbox each night across both machines. OM-2 drafts what it can; once OM-2 is done for the night, OM-1 backfills to 50 (OM-2 15 -> OM-1 35). Gates are never lowered to hit it; a shortfall is still reported.",
+   "apollo_credit_floor": 140,
+   "apollo_nightly_cap": 400,
+   "backfill_machine": "OM-1",
+   "max_passes": 25,
+   "total_minimum": 50
   },
   "loop_steps": [
    "people",
@@ -993,6 +1090,10 @@
    "_zerobounce_interim_skip_why": "Chris 2026-11-09: until his ZeroBounce account exists, an Apollo-found address that is Verified and on the org's own domain is used, flagged ⚠ ZeroBounce not run. Set false once the validator can run.",
    "credit_log": "4_People/runs/<RUN>/credits.jsonl",
    "identity": "apollo_people_match (name + org domain; email given) — confirms the person is real and still at the org; not in Apollo = proceed flagged (the live page is the evidence, Machine 1's live-page exception)",
+   "standing_approval": {
+    "by": "Chris 2026-11-12",
+    "ruling": "Night runs may spend Apollo credits (apollo_people_match identity + H7 sweep, apollo_email_validation_validate) without asking. Existing guards still apply: night.loop.apollo_credit_floor, people.per_night, people.sweep_max_per_org."
+   },
    "unconfirmed_person": "proceed_flagged (pending Chris — PEND-3)",
    "validity": "apollo_email_validation_validate (ZeroBounce-class vendor) or the email_status Apollo returns for that exact address; hold ONLY on a definite invalid; catch-all/unknown proceed flagged",
    "validity_mode": "unknown_proceeds_flagged (pending Chris — PEND-2)",
@@ -1087,6 +1188,11 @@
   "live": true,
   "live_from": "2026-11-02",
   "live_mode": "send",
+  "pause": {
+   "from": "2026-11-24",
+   "until": "2026-11-29",
+   "why": "Chris 2026-11-23: Thanksgiving week, most inboxes are out of office. No Email 2/3 is sent from 11-24 through 11-29; sending resumes Monday 2026-11-30. Unsent rows stay due and go out on the next open slot. Checked by sendlist.py check and followup_send.py --intent. To pause again, change the dates; to lift early, set until to a past date."
+  },
   "starter_kit": {
    "_why": "Email 3 attaches the starter kit (Rulebook I). Same file both machines; Zapier 'attachment' lookup pulls it fresh from these sent messages each fire (old machine configs, read 2026-10-31). Per-machine source message: machines.<OM>.starter_kit_source_message_id.",
    "filename": "HST_3PackStarterKit.pdf"
@@ -1095,13 +1201,15 @@
  "sequence_gap_days": 7,
  "supply": {
   "_README": "THE SUPPLY RUN (Chris 2026-11-08): a separate nightly task at ~1 AM MT, every day, that stocks the shelf for the night run — discover → qualify → events (event-certainty check, pending Chris's ruling on the triggers) → people → rebuild → shelf summary. It never drafts, never touches Gmail, never sends. Its own session = its own 200-web-search platform budget. Timed (unlike the night run): hard stop so it is finished before the 7 AM ET send task.",
-  "_caps_why": "one session's platform budget is 200 web searches SHARED by every helper in the session (learned 2026-11-08 first run: discovery used 133, qualify/people helpers then had none for domain lookups) — 90 for discovery leaves ~110 for qualify/people; adjust after timing logs",
+  "_caps_why": "Firecrawl is the first reader (2026-11-11), so the 200-web-search session cap no longer binds: discover_searches 300 / discover_sources 120 (Chris 2026-11-18: 'raise OM-2 search caps') feed the query-template sources; qualify 200, people 100, apollo_credits 150 per run. Adjust after timing logs.",
   "_events_step_why": "runs only once Chris rules on the event-certainty trigger list (proposed 2026-11-08); until then the step is skipped and says so",
-  "_hard_stop_why": "the send task fires 06:52 ET = 04:52 MT; the supply run must have released everything before then",
+  "_hard_stop_why": "a night start (00:00-04:30 MT) keeps the 04:30 hard stop so the morning report sees a finished shelf; a daytime start gets start + manual_hours. The 19:30 refusal is gone (2026-11-18): the night run and the supply run no longer share a lock.",
+  "_parallel_why": "Chris 2026-11-18 (live): the supply run holds its OWN lock lane (.outreach-supply-lock) so it runs side by side with the night run; discover/qualify/people pickers skip orgs and sources another open run holds (claims.py, claims.hours). Fired by hand any time of day from the scheduled task; a daytime start gets manual_hours as its time box (a night start keeps hard_stop_local). Separate caps from the night run; qualify takes OM-2 candidates first (--prefer OM-2); caps.apollo_credits is this run's own Apollo spend ceiling (the night run has its own, night.loop.apollo_nightly_cap; both respect the one floor).",
   "caps": {
+   "apollo_credits": 150,
    "discover_branches": 25,
-   "discover_searches": 90,
-   "discover_sources": 90,
+   "discover_searches": 300,
+   "discover_sources": 120,
    "events": 60,
    "people": 100,
    "qualify": 200
@@ -1115,6 +1223,7 @@
    "qualify": "qualify",
    "shelf": "supply-shelf"
   },
+  "manual_hours": 6,
   "max_browser_helpers": 5,
   "models": {
    "orchestrator": "opus",
